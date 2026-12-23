@@ -5,6 +5,11 @@ Run `gh secure --yes` sequentially in every immediate child directory with a
 grandchildren. Requires `gh` and its `secure` command to be installed and
 authenticated as needed.
 
+Before running `gh secure`, the script checks `git remote`. Repositories with no
+configured remotes are skipped, printed with a reason, and recorded as `skipped`
+in the report; they do not count as failures. Any remote name is accepted.
+A failed remote check is recorded as a failure, and processing continues.
+
 To scan `~/Dropbox/code` from any working directory, run:
 
 ```sh
@@ -32,8 +37,10 @@ is `secure-gh-report.json` in the current working directory.
 
 The script prints progress and a failure summary, continues after failed
 commands, and records each repository's absolute path, exit code, stdout, and
-stderr in the JSON report. A null exit code indicates a command could not be
-started. Command output is captured in the report rather than streamed.
+stderr in the JSON report, along with `status` and `stage` (`remote-check` or
+`secure`). A null exit code indicates a skipped repository or a command that
+could not be started; `status` distinguishes these cases.
+Command output is captured in the report rather than streamed.
 The report is overwritten at startup and updated after each completed command.
 Its parent directory must already exist. If the report cannot be written,
 processing stops.

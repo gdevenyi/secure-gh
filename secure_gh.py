@@ -29,22 +29,36 @@ def repositories(directory):
     )
 
 
-def secure_repository(repository):
-    print(f"Running gh secure --yes: {repository}", flush=True)
+def run_command(repository, command, stage):
     try:
         result = subprocess.run(
-            ["gh", "secure", "--yes"], cwd=repository,
+            command, cwd=repository,
             capture_output=True, text=True, errors="replace", check=False,
         )
         return {
             "repository": str(repository), "returncode": result.returncode,
             "stdout": result.stdout, "stderr": result.stderr,
+            "stage": stage, "status": "ok" if result.returncode == 0 else "failed",
         }
     except OSError as error:
         return {
             "repository": str(repository), "returncode": None,
             "stdout": "", "stderr": str(error),
+            "stage": stage, "status": "failed",
         }
+
+
+def secure_repository(repository):
+    remote_check = run_command(repository, ["git", "remote"], "remote-check")
+    if remote_check["status"] == "failed":
+        return remote_check
+    if not remote_check["stdout"].strip():
+        return {
+            **remote_check, "status": "skipped", "returncode": None,
+            "reason": "No remotes configured",
+        }
+    print(f"Running gh secure --yes: {repository}", flush=True)
+    return run_command(repository, ["gh", "secure", "--yes"], "secure")
 
 
 def write_report(path, results):
@@ -58,10 +72,11 @@ def run_batch(repos, report):
         result = secure_repository(repository)
         results.append(result)
         write_report(report, results)
-        status = "OK" if result["returncode"] == 0 else "FAILED"
-        print(f"  {status}: {repository.name}", flush=True)
-    failures = [row for row in results if row["returncode"] != 0]
-    print(f"{len(results)} repositories processed; {len(failures)} failed.")
+        reason = f" ({result['reason']})" if "reason" in result else ""
+        print(f"  {result['status'].upper()}: {repository.name}{reason}", flush=True)
+    failures = [row for row in results if row["status"] == "failed"]
+    skipped = sum(row["status"] == "skipped" for row in results)
+    print(f"{len(results)} repositories processed; {skipped} skipped; {len(failures)} failed.")
     for failure in failures:
         print(f"  FAILED: {failure['repository']} (exit: {failure['returncode']})")
     print(f"Report: {report.resolve()}")
