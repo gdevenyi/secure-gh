@@ -5,6 +5,15 @@ Run `gh secure --yes` sequentially in every immediate child directory with a
 grandchildren. Requires `gh` and its `secure` command to be installed and
 authenticated as needed.
 
+To scan `~/Dropbox/code` from any working directory, run:
+
+```sh
+~/Dropbox/code/secure-gh/run_all.sh
+```
+
+This wrapper uses `uv` and saves the report to
+`~/Dropbox/code/secure-gh-report.json`. It preserves the Python script's exit code.
+
 From `/Users/poldrack/Dropbox/code`, run:
 
 ```sh
