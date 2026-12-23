@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -7,6 +8,7 @@ import pytest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "secure_gh.py"
+GIT = shutil.which("git")
 
 
 @pytest.fixture
@@ -20,6 +22,7 @@ def workspace(tmp_path):
 def fake_gh(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    (bin_dir / "git").symlink_to(GIT)
     command = bin_dir / "gh"
     command.write_text(
         f"#!{sys.executable}\n"
@@ -35,13 +38,22 @@ def fake_gh(tmp_path):
     return {"PATH": str(bin_dir), "CALL_LOG": str(tmp_path / "calls")}
 
 
-def make_repo(root, name, worktree=False):
+def git(*args):
+    return subprocess.run([GIT, *map(str, args)], check=True, capture_output=True, text=True)
+
+
+def make_repo(root, name, worktree=False, remote=True):
     repo = root / name
-    repo.mkdir()
     if worktree:
-        (repo / ".git").write_text("gitdir: /some/worktree/metadata\n")
+        source = root.parent / f"{name}-source"
+        git("init", source)
+        git("-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+            "commit", "--allow-empty", "-m", "Initial commit")
+        git("-C", source, "worktree", "add", "-b", "test-worktree", repo)
     else:
-        (repo / ".git").mkdir()
+        git("init", repo)
+    if remote:
+        git("-C", repo, "remote", "add", "upstream", "https://example.com/test/repo.git")
     return repo
 
 
@@ -92,7 +104,7 @@ def test_empty_directory(workspace, fake_gh):
 def test_missing_gh_records_errors(workspace, fake_gh):
     make_repo(workspace, "one")
     make_repo(workspace, "two")
-    fake_gh["PATH"] = str(workspace)
+    (Path(fake_gh["PATH"]) / "gh").unlink()
     result = run_cli(workspace, fake_gh)
     assert result.returncode == 1, result.stderr
     report = read_report(workspace)
@@ -112,3 +124,35 @@ def test_invalid_report_path_prevents_execution(workspace, fake_gh):
     assert result.returncode == 2
     assert "report" in result.stderr.lower()
     assert not Path(fake_gh["CALL_LOG"]).exists()
+
+
+def test_skips_no_remote_and_continues(workspace, fake_gh):
+    skipped = make_repo(workspace, "a-local", remote=False)
+    runnable = make_repo(workspace, "b-remote")
+    result = run_cli(workspace, fake_gh)
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in Path(fake_gh["CALL_LOG"]).read_text().splitlines()]
+    assert calls == [[str(runnable), ["secure", "--yes"]]]
+    report = read_report(workspace)
+    assert report[0]["repository"] == str(skipped)
+    assert report[0]["status"] == "skipped"
+    assert report[0]["reason"] == "No remotes configured"
+    assert report[0]["returncode"] is None
+    assert "1 skipped" in result.stdout
+    assert "0 failed" in result.stdout
+
+
+def test_remote_check_failure_is_reported_and_continues(workspace, fake_gh):
+    broken = workspace / "a-broken"
+    broken.mkdir()
+    (broken / ".git").write_text("gitdir: /nonexistent/secure-gh-test\n")
+    runnable = make_repo(workspace, "b-remote")
+    result = run_cli(workspace, fake_gh)
+    assert result.returncode == 1, result.stderr
+    calls = [json.loads(line) for line in Path(fake_gh["CALL_LOG"]).read_text().splitlines()]
+    assert calls == [[str(runnable), ["secure", "--yes"]]]
+    report = read_report(workspace)
+    assert report[0]["status"] == "failed"
+    assert report[0]["stage"] == "remote-check"
+    assert report[0]["returncode"] != 0
+    assert report[0]["stderr"]
