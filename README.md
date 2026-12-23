@@ -40,6 +40,25 @@ To scan immediate child repositories within `~/Dropbox/Code/BetterCodeBetterScie
 This wrapper saves `secure-gh-report.json` inside `BetterCodeBetterScience` and
 uses the same remote checks and exit codes.
 
+To resume using the existing report, add `--skip-processed`:
+
+```sh
+~/Dropbox/code/secure-gh/run_all.sh --skip-processed
+~/Dropbox/code/secure-gh/run_better_code_better_science.sh --skip-processed
+```
+
+Repositories previously marked successful or skipped are not checked or run again.
+Failures (including timeouts) are retried, and new repositories are processed.
+Results are matched by absolute repository path. Existing records are preserved,
+including records outside the current target directory; retried results replace
+their previous entries. Successful entries from the original report format are
+also recognized. A missing report starts a fresh run; an invalid report stops the
+run without overwriting it. Use the same `--report` path when resuming a custom report.
+
+Omit `--skip-processed` to rerun everything, including repositories whose remotes
+have changed since they were skipped. Both wrappers forward options such as
+`--timeout 60` and `--report /path/to/results.json` to the Python script.
+
 From `/Users/poldrack/Dropbox/code`, run:
 
 ```sh
@@ -62,7 +81,8 @@ stderr in the JSON report, along with `status` and `stage` (`remote-check` or
 `secure`). A null exit code indicates a skipped repository or a command that
 could not be started; `status` distinguishes these cases.
 Command output is captured in the report rather than streamed.
-The report is overwritten at startup and updated after each completed command.
+Without `--skip-processed`, the report is overwritten at startup. With it, existing
+records are loaded first. The report is updated after each completed repository.
 Its parent directory must already exist. If the report cannot be written,
 processing stops.
 

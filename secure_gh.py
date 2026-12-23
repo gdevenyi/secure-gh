@@ -15,11 +15,13 @@ from urllib.parse import urlsplit
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", nargs="?", type=Path, default=Path.cwd())
+    parser.add_argument("--skip-processed", action="store_true",
+                        help="Reuse successful and skipped results from the report; retry failures")
     parser.add_argument("--timeout", type=float, default=120,
                         help="Maximum seconds per command (default: 120)")
     parser.add_argument(
         "--report", type=Path, default=Path("secure-gh-report.json"),
-        help="JSON report path, relative to the working directory (overwritten)",
+        help="JSON report path (overwritten unless --skip-processed is used)",
     )
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -122,22 +124,57 @@ def write_report(path, results):
     path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
 
 
-def run_batch(repos, report, timeout):
-    results = []
-    write_report(report, results)
-    for repository in repos:
-        result = secure_repository(repository, timeout)
-        results.append(result)
-        write_report(report, results)
-        reason = f" ({result['reason']})" if "reason" in result else ""
-        print(f"  {result['status'].upper()}: {repository.name}{reason}", flush=True)
-    failures = [row for row in results if row["status"] == "failed"]
-    skipped = sum(row["status"] == "skipped" for row in results)
+def result_status(result):
+    return result.get("status", "ok" if result["returncode"] == 0 else "failed")
+
+
+def valid_report_row(row):
+    return (
+        isinstance(row, dict)
+        and isinstance(row.get("repository"), str)
+        and Path(row["repository"]).is_absolute()
+        and "returncode" in row
+        and (row["returncode"] is None or type(row["returncode"]) is int)
+        and row.get("status") in {None, "ok", "failed", "skipped"}
+    )
+
+
+def load_report(path):
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(rows, list) or not all(valid_report_row(row) for row in rows):
+        raise ValueError("Expected a list of repository result records")
+    return {str(Path(row["repository"]).resolve()): row for row in rows}
+
+
+def print_summary(results, report):
+    failures = [row for row in results if result_status(row) == "failed"]
+    skipped = sum(result_status(row) == "skipped" for row in results)
     print(f"{len(results)} repositories processed; {skipped} skipped; {len(failures)} failed.")
     for failure in failures:
         print(f"  FAILED: {failure['repository']} (exit: {failure['returncode']})")
     print(f"Report: {report.resolve()}")
     return int(bool(failures))
+
+
+def run_batch(repos, report, timeout, history):
+    results = []
+    write_report(report, list(history.values()))
+    for repository in repos:
+        previous = history.get(str(repository.resolve()))
+        if previous and result_status(previous) in {"ok", "skipped"}:
+            results.append(previous)
+            print(f"  Already processed: {repository.name}", flush=True)
+            continue
+        result = secure_repository(repository, timeout)
+        results.append(result)
+        history[str(repository.resolve())] = result
+        write_report(report, list(history.values()))
+        reason = f" ({result['reason']})" if "reason" in result else ""
+        print(f"  {result['status'].upper()}: {repository.name}{reason}", flush=True)
+    return print_summary(results, report)
 
 
 def main():
@@ -148,7 +185,12 @@ def main():
         print(f"Cannot scan directory: {error}", file=sys.stderr)
         return 2
     try:
-        return run_batch(repos, args.report, args.timeout)
+        history = load_report(args.report) if args.skip_processed else {}
+    except (OSError, ValueError) as error:
+        print(f"Cannot load report: {error}", file=sys.stderr)
+        return 2
+    try:
+        return run_batch(repos, args.report, args.timeout, history)
     except OSError as error:
         print(f"Cannot write report: {error}", file=sys.stderr)
         return 2
