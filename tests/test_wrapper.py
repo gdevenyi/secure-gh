@@ -1,0 +1,44 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+
+PROJECT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def wrapper_environment(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_uv = bin_dir / "uv"
+    fake_uv.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        "pathlib.Path(os.environ['CALL_LOG']).write_text(json.dumps(sys.argv[1:]))\n"
+        "sys.exit(int(os.environ['RESULT_CODE']))\n"
+    )
+    fake_uv.chmod(0o755)
+    return {
+        "PATH": str(bin_dir) + ":/usr/bin:/bin",
+        "HOME": str(tmp_path / "home with spaces"),
+        "CALL_LOG": str(tmp_path / "calls.json"),
+    }
+
+
+@pytest.mark.parametrize("exit_code", [0, 1, 2])
+def test_wrapper_targets_code_from_any_directory(tmp_path, wrapper_environment, exit_code):
+    env = {**wrapper_environment, "RESULT_CODE": str(exit_code)}
+    result = subprocess.run(
+        ["/bin/sh", str(PROJECT / "run_all.sh")],
+        cwd=tmp_path, env=env, capture_output=True, text=True,
+    )
+    assert Path(env["CALL_LOG"]).exists(), result.stderr
+    target = Path(env["HOME"]) / "Dropbox" / "code"
+    assert json.loads(Path(env["CALL_LOG"]).read_text()) == [
+        "run", "--project", str(PROJECT), "python", str(PROJECT / "secure_gh.py"),
+        str(target), "--report", str(target / "secure-gh-report.json"),
+    ]
+    assert result.returncode == exit_code
