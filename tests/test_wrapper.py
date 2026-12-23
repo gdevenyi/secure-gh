@@ -29,14 +29,20 @@ def wrapper_environment(tmp_path):
 
 
 @pytest.mark.parametrize("exit_code", [0, 1, 2])
-def test_wrapper_targets_code_from_any_directory(tmp_path, wrapper_environment, exit_code):
+@pytest.mark.parametrize("wrapper, relative_target", [
+    ("run_all.sh", "Dropbox/code"),
+    ("run_better_code_better_science.sh", "Dropbox/Code/BetterCodeBetterScience"),
+])
+def test_wrapper_targets_code_from_any_directory(
+    tmp_path, wrapper_environment, exit_code, wrapper, relative_target,
+):
     env = {**wrapper_environment, "RESULT_CODE": str(exit_code)}
     result = subprocess.run(
-        ["/bin/sh", str(PROJECT / "run_all.sh")],
+        ["/bin/sh", str(PROJECT / wrapper)],
         cwd=tmp_path, env=env, capture_output=True, text=True,
     )
     assert Path(env["CALL_LOG"]).exists(), result.stderr
-    target = Path(env["HOME"]) / "Dropbox" / "code"
+    target = Path(env["HOME"]) / relative_target
     assert json.loads(Path(env["CALL_LOG"]).read_text()) == [
         "run", "--project", str(PROJECT), "python", str(PROJECT / "secure_gh.py"),
         str(target), "--report", str(target / "secure-gh-report.json"),
