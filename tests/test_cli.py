@@ -261,7 +261,7 @@ def test_resume_rejects_invalid_report_without_overwriting(workspace, fake_gh, c
     report.write_text(content)
     result = run_cli(workspace, fake_gh, "--skip-processed")
     assert result.returncode == 2
-    assert "report" in result.stderr.lower()
+    assert "Cannot load report" in result.stderr
     assert report.read_text() == content
     assert not Path(fake_gh["CALL_LOG"]).exists()
 
