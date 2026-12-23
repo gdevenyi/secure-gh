@@ -53,7 +53,7 @@ def make_repo(root, name, worktree=False, remote=True):
     else:
         git("init", repo)
     if remote:
-        git("-C", repo, "remote", "add", "upstream", "https://example.com/test/repo.git")
+        git("-C", repo, "remote", "add", "upstream", "https://github.com/test/repo.git")
     return repo
 
 
@@ -156,3 +156,64 @@ def test_remote_check_failure_is_reported_and_continues(workspace, fake_gh):
     assert report[0]["stage"] == "remote-check"
     assert report[0]["returncode"] != 0
     assert report[0]["stderr"]
+
+
+@pytest.mark.parametrize("url", [
+    "git@bitbucket.org:russpoldrack/selftracking.git",
+    "https://gitlab.com/team/repo.git",
+    "https://github.com.example.org/team/repo.git",
+    "/tmp/github.com/repo.git",
+])
+def test_skips_non_github_remote(workspace, fake_gh, url):
+    repo = make_repo(workspace, "repo")
+    git("-C", repo, "remote", "set-url", "upstream", url)
+    result = run_cli(workspace, fake_gh)
+    assert result.returncode == 0, result.stderr
+    assert not Path(fake_gh["CALL_LOG"]).exists()
+    assert read_report(workspace)[0]["reason"] == "No github.com remotes configured"
+
+
+@pytest.mark.parametrize("url", [
+    "git@github.com:team/repo.git", "ssh://git@github.com/team/repo.git",
+    "https://github.com/team/repo.git",
+])
+def test_accepts_github_remote_alongside_bitbucket(workspace, fake_gh, url):
+    repo = make_repo(workspace, "repo")
+    git("-C", repo, "remote", "set-url", "upstream", "git@bitbucket.org:team/repo.git")
+    git("-C", repo, "remote", "add", "github", url)
+    result = run_cli(workspace, fake_gh)
+    assert result.returncode == 0, result.stderr
+    assert Path(fake_gh["CALL_LOG"]).exists()
+
+
+def test_timeout_preserves_output_and_continues(workspace, fake_gh):
+    make_repo(workspace, "a-hangs")
+    make_repo(workspace, "b-works")
+    command = Path(fake_gh["PATH"]) / "gh"
+    command.write_text(
+        f"#!{sys.executable}\n"
+        "import pathlib, subprocess, sys, time\n"
+        "print('started', flush=True)\n"
+        "print('diagnostic', file=sys.stderr, flush=True)\n"
+        "if pathlib.Path.cwd().name == 'a-hangs':\n"
+        "    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)'])\n"
+        "    time.sleep(3)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--timeout", "0.5"],
+        cwd=workspace, env=fake_gh, capture_output=True, text=True, timeout=2.5,
+    )
+    assert result.returncode == 1, result.stderr
+    report = read_report(workspace)
+    assert report[0]["status"] == "failed"
+    assert report[0]["reason"] == "Timed out after 0.5 seconds"
+    assert "started" in report[0]["stdout"]
+    assert "diagnostic" in report[0]["stderr"]
+    assert report[1]["status"] == "ok"
+
+
+@pytest.mark.parametrize("timeout", ["0", "-1", "nan", "inf"])
+def test_rejects_invalid_timeout(workspace, fake_gh, timeout):
+    result = run_cli(workspace, fake_gh, "--timeout", timeout)
+    assert result.returncode == 2
+    assert "positive finite" in result.stderr
