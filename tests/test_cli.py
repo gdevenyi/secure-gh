@@ -217,3 +217,78 @@ def test_rejects_invalid_timeout(workspace, fake_gh, timeout):
     result = run_cli(workspace, fake_gh, "--timeout", timeout)
     assert result.returncode == 2
     assert "positive finite" in result.stderr
+
+
+def test_resume_skips_completed_retries_failed_and_runs_new(workspace, fake_gh):
+    failing = make_repo(workspace, "a-fails")
+    make_repo(workspace, "b-ok")
+    make_repo(workspace, "c-local", remote=False)
+    assert run_cli(workspace, fake_gh).returncode == 1
+    old_report = read_report(workspace)
+    # Even if a skipped repository later gets a remote, resume preserves its result.
+    git("-C", workspace / "c-local", "remote", "add", "origin", "https://github.com/test/repo")
+    new_repo = make_repo(workspace, "d-new")
+    Path(fake_gh["CALL_LOG"]).unlink()
+    result = run_cli(workspace, fake_gh, "--skip-processed")
+    assert result.returncode == 1, result.stderr
+    calls = [json.loads(line) for line in Path(fake_gh["CALL_LOG"]).read_text().splitlines()]
+    assert calls == [[str(failing), ["secure", "--yes"]], [str(new_repo), ["secure", "--yes"]]]
+    report = read_report(workspace)
+    assert len(report) == 4
+    assert report[1:3] == old_report[1:3]
+    assert "Already processed" in result.stdout
+
+
+def test_resume_without_report_runs_normally(workspace, fake_gh):
+    make_repo(workspace, "repo")
+    result = run_cli(workspace, fake_gh, "--skip-processed")
+    assert result.returncode == 0, result.stderr
+    assert read_report(workspace)[0]["status"] == "ok"
+    assert Path(fake_gh["CALL_LOG"]).exists()
+
+
+def test_without_resume_runs_completed_repositories_again(workspace, fake_gh):
+    make_repo(workspace, "repo")
+    assert run_cli(workspace, fake_gh).returncode == 0
+    assert run_cli(workspace, fake_gh).returncode == 0
+    assert len(Path(fake_gh["CALL_LOG"]).read_text().splitlines()) == 2
+
+
+@pytest.mark.parametrize("content", ["{", "{}", "[null]", '[{"repository": 1}]'])
+def test_resume_rejects_invalid_report_without_overwriting(workspace, fake_gh, content):
+    make_repo(workspace, "repo")
+    report = workspace / "secure-gh-report.json"
+    report.write_text(content)
+    result = run_cli(workspace, fake_gh, "--skip-processed")
+    assert result.returncode == 2
+    assert "report" in result.stderr.lower()
+    assert report.read_text() == content
+    assert not Path(fake_gh["CALL_LOG"]).exists()
+
+
+def test_resume_legacy_report_and_custom_path(workspace, fake_gh):
+    repo = make_repo(workspace, "repo")
+    legacy = [{"repository": str(repo), "returncode": 0, "stdout": "old", "stderr": ""}]
+    report = workspace / "custom.json"
+    report.write_text(json.dumps(legacy))
+    result = run_cli(workspace, fake_gh, "--skip-processed", "--report", str(report))
+    assert result.returncode == 0, result.stderr
+    assert not Path(fake_gh["CALL_LOG"]).exists()
+    assert json.loads(report.read_text()) == legacy
+
+
+def test_resume_preserves_history_before_running_new_commands(workspace, fake_gh):
+    make_repo(workspace, "z-done")
+    assert run_cli(workspace, fake_gh).returncode == 0
+    old_report = read_report(workspace)
+    new_repo = make_repo(workspace, "a-new")
+    command = Path(fake_gh["PATH"]) / "gh"
+    command.write_text(
+        f"#!{sys.executable}\n"
+        "from pathlib import Path\n"
+        "print((Path.cwd().parent / 'secure-gh-report.json').read_text())\n"
+    )
+    result = run_cli(workspace, fake_gh, "--skip-processed")
+    assert result.returncode == 0, result.stderr
+    report = {row["repository"]: row for row in read_report(workspace)}
+    assert json.loads(report[str(new_repo)]["stdout"]) == old_report
