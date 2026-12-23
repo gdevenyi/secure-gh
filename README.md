@@ -5,10 +5,22 @@ Run `gh secure --yes` sequentially in every immediate child directory with a
 grandchildren. Requires `gh` and its `secure` command to be installed and
 authenticated as needed.
 
-Before running `gh secure`, the script checks `git remote`. Repositories with no
-configured remotes are skipped, printed with a reason, and recorded as `skipped`
-in the report; they do not count as failures. Any remote name is accepted.
+Before running `gh secure`, the script checks `git remote -v`. Repositories with no
+configured remotes, or no fetch remote hosted on `github.com`, are skipped,
+printed with a reason, and recorded as `skipped` in the report; they do not count
+as failures. Any remote name is accepted. Bitbucket, GitLab, local remotes, and
+GitHub Enterprise hosts are skipped.
 A failed remote check is recorded as a failure, and processing continues.
+
+Each command has a 120-second timeout. On timeout, its process group is killed,
+captured output and a failure reason are saved, and processing continues.
+Commands receive no interactive input. To change the limit, invoke Python directly:
+
+```sh
+uv run python secure_gh.py .. --timeout 60
+```
+
+A timed-out command may have made partial changes before it was stopped.
 
 To scan `~/Dropbox/code` from any working directory, run:
 
