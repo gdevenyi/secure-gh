@@ -19,6 +19,15 @@ To scan `~/Dropbox/code` from any working directory, run:
 This wrapper uses `uv` and saves the report to
 `~/Dropbox/code/secure-gh-report.json`. It preserves the Python script's exit code.
 
+To scan immediate child repositories within `~/Dropbox/Code/BetterCodeBetterScience`, run:
+
+```sh
+~/Dropbox/code/secure-gh/run_better_code_better_science.sh
+```
+
+This wrapper saves `secure-gh-report.json` inside `BetterCodeBetterScience` and
+uses the same remote checks and exit codes.
+
 From `/Users/poldrack/Dropbox/code`, run:
 
 ```sh
