@@ -1,10 +1,17 @@
+import json
 from pathlib import Path
 import subprocess
 import sys
 
 import pytest
 
-from repo_utils import extract_github_remote, is_github_url, parse_github_slug
+from repo_utils import (
+    extract_github_remote,
+    is_github_url,
+    load_report,
+    parse_github_slug,
+    valid_report_row,
+)
 
 
 @pytest.mark.parametrize("url, expected", [
@@ -84,3 +91,19 @@ def test_capture_command_decodes_utf8_in_c_locale(tmp_path):
         text=True,
     )
     assert res.returncode == 0, res.stderr
+
+
+def test_load_report_accepts_remote_repo_slugs(tmp_path):
+    assert valid_report_row({"repository": "alice/app", "returncode": 0, "status": "ok"}) is True
+    assert valid_report_row({"repository": "relative/path/too/deep", "returncode": 0, "status": "ok"}) is False
+    assert valid_report_row({"repository": "just-one-word", "returncode": 0, "status": "ok"}) is False
+
+    report = tmp_path / "secure-gh-report.json"
+    rows = [
+        {"repository": "alice/app", "returncode": 0, "status": "ok"},
+        {"repository": str(tmp_path / "local"), "returncode": 0, "status": "ok"},
+    ]
+    report.write_text(json.dumps(rows))
+    loaded = load_report(report)
+    assert "alice/app" in loaded
+    assert str((tmp_path / "local").resolve()) in loaded
