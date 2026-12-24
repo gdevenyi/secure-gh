@@ -9,6 +9,7 @@ import subprocess
 from urllib.parse import urlsplit
 
 _SCP_GITHUB_RE = re.compile(r"^(?:[^/@:]+@)?github\.com:([^/].+)$", re.IGNORECASE)
+_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _GITHUB_SCHEMES = {"https", "http", "ssh", "git"}
 
 
@@ -131,11 +132,23 @@ def result_status(result: dict) -> str:
     return result.get("status", "ok" if result["returncode"] == 0 else "failed")
 
 
+def is_repo_slug(value: str) -> bool:
+    if not _REPO_SLUG_RE.match(value):
+        return False
+    owner, name = value.split("/", 1)
+    return owner not in {".", ".."} and name not in {".", ".."}
+
+
+def report_key(identifier: str) -> str:
+    path = Path(identifier)
+    return str(path.resolve()) if path.is_absolute() else identifier
+
+
 def valid_report_row(row: object) -> bool:
     return (
         isinstance(row, dict)
         and isinstance(row.get("repository"), str)
-        and Path(row["repository"]).is_absolute()
+        and (Path(row["repository"]).is_absolute() or is_repo_slug(row["repository"]))
         and "returncode" in row
         and (row["returncode"] is None or type(row["returncode"]) is int)
         and row.get("status") in {None, "ok", "failed", "skipped"}
@@ -149,4 +162,4 @@ def load_report(path: Path) -> dict[str, dict]:
         return {}
     if not isinstance(rows, list) or not all(valid_report_row(row) for row in rows):
         raise ValueError("Expected a list of repository result records")
-    return {str(Path(row["repository"]).resolve()): row for row in rows}
+    return {report_key(row["repository"]): row for row in rows}

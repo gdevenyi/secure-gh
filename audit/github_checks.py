@@ -1,49 +1,8 @@
 """Read-only GitHub API checks for force pushes and push-access collaborators."""
 
-import json
 from pathlib import Path
 
-from repo_utils import capture_command
-
-
-def parse_paginated_json_array(stdout: str) -> list[dict]:
-    """Parse one or more concatenated JSON arrays from `gh api --paginate`."""
-    decoder = json.JSONDecoder()
-    items: list[dict] = []
-    idx = 0
-    length = len(stdout)
-    while idx < length:
-        while idx < length and stdout[idx].isspace():
-            idx += 1
-        if idx >= length:
-            break
-        try:
-            chunk, idx = decoder.raw_decode(stdout, idx)
-        except json.JSONDecodeError as error:
-            raise ValueError(f"Invalid JSON from gh api: {error}") from error
-        if not isinstance(chunk, list):
-            raise ValueError("Expected JSON array from gh api")
-        items.extend(chunk)
-    return items
-
-
-def _run_gh_api(endpoint: str, timeout: float, cwd: Path | None) -> list[dict]:
-    work_dir = cwd if cwd is not None else Path.cwd()
-    try:
-        code, stdout, stderr, timed_out = capture_command(
-            work_dir, ["gh", "api", "--paginate", endpoint], timeout,
-        )
-    except OSError as error:
-        raise RuntimeError(str(error)) from error
-    if timed_out:
-        raise RuntimeError(f"gh api timed out after {timeout:g} seconds")
-    if code != 0:
-        detail = stderr.strip() or stdout.strip() or f"exit code {code}"
-        raise RuntimeError(detail)
-    try:
-        return parse_paginated_json_array(stdout)
-    except ValueError as error:
-        raise RuntimeError(str(error)) from error
+from github_api import parse_paginated_json_array, run_gh_api
 
 
 def _normalize_force_push(event: dict) -> dict:
@@ -92,7 +51,7 @@ class GitHubAuditClient:
         endpoint = f"repos/{owner}/{name}/activity?activity_type=force_push"
         url = f"https://github.com/{owner}/{name}/activity?activity_type=force_push"
         try:
-            raw_events = _run_gh_api(endpoint, timeout, cwd)
+            raw_events = run_gh_api(endpoint, timeout, cwd)
         except RuntimeError as error:
             return {"status": "error", "url": url, "events": [], "error": str(error)}
         events = [_normalize_force_push(e) for e in raw_events if isinstance(e, dict)]
@@ -104,7 +63,7 @@ class GitHubAuditClient:
         endpoint = f"repos/{owner}/{name}/collaborators"
         access_url = f"https://github.com/{owner}/{name}/settings/access"
         try:
-            raw_users = _run_gh_api(endpoint, timeout, cwd)
+            raw_users = run_gh_api(endpoint, timeout, cwd)
         except RuntimeError as error:
             return {
                 "status": "error",
@@ -127,3 +86,6 @@ class GitHubAuditClient:
             "flagged_collaborators": flagged,
             "error": None,
         }
+
+
+__all__ = ["GitHubAuditClient", "parse_paginated_json_array"]
