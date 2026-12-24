@@ -1,3 +1,4 @@
+import base64
 import json
 from pathlib import Path
 import shutil
@@ -235,3 +236,80 @@ def test_refuses_to_overwrite_loaded_secure_report(workspace, fake_gh_env):
     assert res.returncode == 2
     assert secure_report.read_text() == original
     assert not Path(fake_gh_env["CALL_LOG"]).exists()
+
+
+def test_user_mode_audits_remote_repos_without_local_clones(workspace, fake_gh_env):
+    bad_cfg = base64.b64encode(("x" * 1005 + "\n").encode("utf-8")).decode("ascii")
+    bad_pkg = base64.b64encode(b'{"scripts": {"postinstall": "node init"}}\n').decode("ascii")
+    fake_gh_env["GH_RESPONSES"] = json.dumps({
+        "user/repos?affiliation=owner&per_page=100": {
+            "stdout": json.dumps([
+                {"name": "bad", "owner": {"login": "alice"}, "archived": False, "fork": False},
+                {"name": "forked", "owner": {"login": "alice"}, "archived": False, "fork": True},
+            ]),
+        },
+        "repos/alice/bad/branches?per_page=100": {
+            "stdout": json.dumps([{"name": "main", "commit": {"sha": "c1"}}]),
+        },
+        "repos/alice/bad/git/trees/c1?recursive=1": {
+            "stdout": json.dumps({
+                "truncated": False,
+                "tree": [
+                    {"path": "vite.config.js", "type": "blob", "sha": "b1"},
+                    {"path": "package.json", "type": "blob", "sha": "b2"},
+                ],
+            }),
+        },
+        "repos/alice/bad/git/blobs/b1": {"stdout": json.dumps({"encoding": "base64", "content": bad_cfg})},
+        "repos/alice/bad/git/blobs/b2": {"stdout": json.dumps({"encoding": "base64", "content": bad_pkg})},
+        "repos/alice/bad/activity?activity_type=force_push": {
+            "stdout": json.dumps([{"timestamp": "2026-12-20T00:00:00Z", "actor": {"login": "eve"}, "ref": "refs/heads/main", "before": "a", "after": "b"}]),
+        },
+        "repos/alice/bad/collaborators": {
+            "stdout": json.dumps([{"login": "bob", "role_name": "write", "permissions": {"push": True}}]),
+        },
+    })
+    res = run_audit(workspace, fake_gh_env, "--user")
+    assert res.returncode == 1
+    assert "vite.config.js" in res.stdout
+    assert "package.json" in res.stdout
+    assert "bob" in res.stdout
+    report = json.loads((workspace / "secure-gh-audit-report.json").read_text())
+    by_repo = {row["repository"]: row for row in report}
+    assert by_repo["alice/bad"]["status"] == "flagged"
+    assert by_repo["alice/forked"]["status"] == "skipped"
+    assert by_repo["alice/forked"]["reason"] == "Fork repository"
+
+
+def test_user_mode_reuses_secure_report_and_rejects_dir_conflict(workspace, fake_gh_env):
+    (workspace / "secure-gh-report.json").write_text(json.dumps([
+        {"repository": "alice/failed-repo", "returncode": 1, "status": "failed", "stage": "secure"},
+    ]))
+    fake_gh_env["GH_RESPONSES"] = json.dumps({
+        "user": {"stdout": json.dumps({"login": "alice"})},
+        "user/repos?affiliation=owner&per_page=100": {
+            "stdout": json.dumps([
+                {"name": "failed-repo", "owner": {"login": "alice"}, "archived": False, "fork": False},
+            ]),
+        },
+    })
+    res = run_audit(workspace, fake_gh_env, "--user", "alice")
+    assert res.returncode == 0, res.stderr
+    report = json.loads((workspace / "secure-gh-audit-report.json").read_text())
+    assert report[0]["status"] == "skipped"
+    assert "secure-gh report" in report[0]["reason"]
+
+    conflict = run_audit(workspace, fake_gh_env, str(workspace), "--user", "alice")
+    assert conflict.returncode == 2
+
+
+def test_user_mode_discovery_error_preserves_existing_report(workspace, fake_gh_env):
+    report = workspace / "existing.json"
+    report.write_text('[{"keep": true}]\n')
+    fake_gh_env["GH_RESPONSES"] = json.dumps({
+        "user/repos?affiliation=owner&per_page=100": {"code": 1, "stderr": "HTTP 401 Unauthorized"},
+    })
+    res = run_audit(workspace, fake_gh_env, "--user", "--report", str(report))
+    assert res.returncode == 2
+    assert "401" in res.stderr
+    assert report.read_text() == '[{"keep": true}]\n'
