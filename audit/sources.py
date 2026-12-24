@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from audit.models import RepoTarget
+from github_api import list_user_repos
 from repo_utils import (
     extract_github_remote,
     remote_skip_reason,
@@ -58,3 +59,44 @@ class LocalFolderSource:
 
     def discover(self) -> list[RepoTarget]:
         return [self._discover_repo(repo) for repo in repositories(self.directory)]
+
+
+class GitHubUserSource:
+    """Discover GitHub repositories owned by a user via `gh api`."""
+
+    def __init__(
+        self,
+        user: str | None,
+        timeout: float,
+        include_forks: bool = False,
+        include_archived: bool = False,
+        secure_history: dict[str, dict] | None = None,
+    ) -> None:
+        self.user = user
+        self.timeout = timeout
+        self.include_forks = include_forks
+        self.include_archived = include_archived
+        self.secure_history = secure_history or {}
+        self._history_by_lower = {k.lower(): v for k, v in self.secure_history.items()}
+
+    def _to_target(self, repo: dict) -> RepoTarget:
+        owner = repo["owner"]
+        name = repo["name"]
+        slug = repo["slug"]
+        if repo["skip_reason"] is not None:
+            return RepoTarget(owner=owner, name=name, local_path=None, skip_reason=repo["skip_reason"])
+        previous = self.secure_history.get(slug) or self._history_by_lower.get(slug.lower())
+        if previous is not None:
+            reason = _secure_report_skip_reason(previous)
+            if reason is not None:
+                return RepoTarget(owner=owner, name=name, local_path=None, skip_reason=reason)
+        return RepoTarget(owner=owner, name=name, local_path=None)
+
+    def discover(self) -> list[RepoTarget]:
+        repos = list_user_repos(
+            self.user,
+            self.timeout,
+            include_forks=self.include_forks,
+            include_archived=self.include_archived,
+        )
+        return [self._to_target(repo) for repo in repos]

@@ -82,7 +82,7 @@ def _split_lf_lines(content: str) -> list[str]:
     return [line.removesuffix("\r") for line in lines]
 
 
-def _analyze_config_blob(content: str) -> dict | None:
+def analyze_config_blob(content: str) -> dict | None:
     line_numbers = []
     max_length = 0
     for idx, line in enumerate(_split_lf_lines(content), start=1):
@@ -100,7 +100,7 @@ def _analyze_config_blob(content: str) -> dict | None:
     }
 
 
-def _analyze_package_json_blob(content: str) -> list[dict]:
+def analyze_package_json_blob(content: str) -> list[dict]:
     matches = []
     for idx, line in enumerate(_split_lf_lines(content), start=1):
         if _NODE_INIT_NEEDLE in line.lower():
@@ -138,14 +138,14 @@ class LocalGitScanner:
                     if is_config_filename(path):
                         if sha not in config_cache:
                             blob = _run_git(repo, ["cat-file", "-p", sha], timeout)
-                            config_cache[sha] = _analyze_config_blob(blob)
+                            config_cache[sha] = analyze_config_blob(blob)
                         hit = config_cache[sha]
                         if hit is not None:
                             config_findings.append({"branch": branch, "path": path, **hit})
                     elif is_package_json(path):
                         if sha not in pkg_cache:
                             blob = _run_git(repo, ["cat-file", "-p", sha], timeout)
-                            pkg_cache[sha] = _analyze_package_json_blob(blob)
+                            pkg_cache[sha] = analyze_package_json_blob(blob)
                         matches = pkg_cache[sha]
                         if matches:
                             pkg_findings.append({"branch": branch, "path": path, "matches": matches})
