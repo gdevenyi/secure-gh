@@ -1,6 +1,7 @@
 """Read-only GitHub API checks for force pushes and push-access collaborators."""
 
 from pathlib import Path
+from urllib.parse import quote
 
 from github_api import parse_paginated_json_array, run_gh_api
 
@@ -48,7 +49,7 @@ class GitHubAuditClient:
     def check_force_pushes(
         self, owner: str, name: str, timeout: float, cwd: Path | None = None,
     ) -> dict:
-        endpoint = f"repos/{owner}/{name}/activity?activity_type=force_push"
+        endpoint = f"repos/{quote(owner, safe='')}/{quote(name, safe='')}/activity?activity_type=force_push"
         url = f"https://github.com/{owner}/{name}/activity?activity_type=force_push"
         try:
             raw_events = run_gh_api(endpoint, timeout, cwd)
@@ -60,7 +61,7 @@ class GitHubAuditClient:
     def check_push_collaborators(
         self, owner: str, name: str, timeout: float, cwd: Path | None = None,
     ) -> dict:
-        endpoint = f"repos/{owner}/{name}/collaborators"
+        endpoint = f"repos/{quote(owner, safe='')}/{quote(name, safe='')}/collaborators"
         access_url = f"https://github.com/{owner}/{name}/settings/access"
         try:
             raw_users = run_gh_api(endpoint, timeout, cwd)

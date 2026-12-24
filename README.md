@@ -7,6 +7,8 @@ local checkouts in a directory or all repositories owned by a GitHub user
 - **`secure_gh.py`** — Runs `gh secure --yes` across local child GitHub repositories or a GitHub user's repositories, with timeouts, JSON reporting, resume support, and an optional `--audit` pass.
 - **`audit_gh.py`** — Runs a read-only compromise and push-access audit across local child GitHub repositories or a GitHub user's repositories without modifying working trees, Git refs, or GitHub settings.
 
+**USE AT YOUR OWN RISK** - I have tested them on my own system but can't guarantee safety elsewhere.
+
 ## Prerequisites
 
 - Python 3.11+

@@ -8,8 +8,8 @@ import signal
 import subprocess
 from urllib.parse import urlsplit
 
-_SCP_GITHUB_RE = re.compile(r"^(?:[^/@:]+@)?github\.com:([^/].+)$", re.IGNORECASE)
-_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_SCP_GITHUB_RE = re.compile(r"^(?:[^/@:]+@)?github\.com:([^/].+)\Z", re.IGNORECASE)
+_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*\Z")
 _GITHUB_SCHEMES = {"https", "http", "ssh", "git"}
 
 
@@ -79,6 +79,8 @@ def _extract_github_path(url: str) -> str | None:
         return None
     if (parsed.hostname or "").lower() != "github.com":
         return None
+    if parsed.query or parsed.fragment:
+        return None
     return parsed.path
 
 
@@ -89,10 +91,10 @@ def parse_github_slug(url: str) -> tuple[str, str] | None:
     cleaned = raw_path.strip("/")
     if cleaned.lower().endswith(".git"):
         cleaned = cleaned[:-4]
-    parts = cleaned.split("/")
-    if len(parts) != 2 or not all(parts):
+    if not is_repo_slug(cleaned):
         return None
-    return parts[0], parts[1]
+    owner, name = cleaned.split("/", 1)
+    return owner, name
 
 
 def is_github_url(url: str) -> bool:

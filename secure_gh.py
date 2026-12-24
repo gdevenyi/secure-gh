@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 import audit_gh
-from github_api import list_user_repos
+from github_api import list_user_repos, validate_github_login
 from repo_utils import (
     load_report,
     remote_skip_reason,
@@ -16,12 +16,14 @@ from repo_utils import (
     write_report,
 )
 
+_AUTH_USER = object()
+
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", nargs="?", type=Path, default=None)
     parser.add_argument(
-        "--user", nargs="?", const="", default=None, metavar="LOGIN",
+        "--user", nargs="?", const=_AUTH_USER, default=None, metavar="LOGIN",
         help="Secure all GitHub repos owned by LOGIN (or the authenticated gh user if omitted)",
     )
     parser.add_argument(
@@ -55,6 +57,13 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.user is not None and args.directory is not None:
         parser.error("Cannot specify both a directory and --user")
+    if args.user is None and (args.include_forks or args.include_archived):
+        parser.error("--include-forks and --include-archived require --user")
+    if args.user is not None and args.user is not _AUTH_USER:
+        try:
+            args.user = validate_github_login(args.user)
+        except ValueError as error:
+            parser.error(str(error))
     if args.audit_report is not None and not args.audit:
         parser.error("--audit-report requires --audit")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -128,42 +137,41 @@ def run_batch(repos, report, timeout, history):
 
 def run_remote_batch(repos, report, timeout, history):
     results = []
+    lower_keys = {key.lower(): key for key in history}
     write_report(report, list(history.values()))
     for repo in repos:
         slug = repo["slug"]
-        previous = history.get(slug)
-        if previous and result_status(previous) in {"ok", "skipped"}:
+        existing_key = lower_keys.get(slug.lower())
+        previous = history.get(existing_key) if existing_key is not None else None
+        if previous is not None and result_status(previous) in {"ok", "skipped"}:
             results.append(previous)
             print(f"  Already processed: {slug}", flush=True)
             continue
         result = secure_remote_repository(repo, timeout)
         results.append(result)
+        if existing_key is not None and existing_key != slug:
+            del history[existing_key]
         history[slug] = result
+        lower_keys[slug.lower()] = slug
         write_report(report, list(history.values()))
         reason = f" ({result['reason']})" if "reason" in result else ""
         print(f"  {result['status'].upper()}: {slug}{reason}", flush=True)
     return print_summary(results, report)
 
 
-def _run_follow_up_audit(args):
-    audit_argv = []
-    if args.user is not None:
-        audit_argv.append("--user")
-        if args.user:
-            audit_argv.append(args.user)
-        if args.include_forks:
-            audit_argv.append("--include-forks")
-        if args.include_archived:
-            audit_argv.append("--include-archived")
-    else:
-        audit_argv.append(str(args.directory))
-    audit_argv.extend([
-        "--report", str(args.audit_report),
-        "--secure-report", str(args.report),
-        "--timeout", str(args.timeout),
-    ])
+def _run_follow_up_audit(args, remote_repos, history):
     print("\n--- Running compromise audit ---\n", flush=True)
-    return audit_gh.main(audit_argv)
+    try:
+        if args.user is not None:
+            return audit_gh.audit_remote_repos(
+                remote_repos, history, args.audit_report, args.timeout,
+            )
+        return audit_gh.audit_local_directory(
+            args.directory, history, args.audit_report, args.timeout,
+        )
+    except OSError as error:
+        print(f"Cannot write audit report: {error}", file=sys.stderr)
+        return 2
 
 
 def main(argv=None):
@@ -183,19 +191,21 @@ def main(argv=None):
         print(f"Cannot load report: {error}", file=sys.stderr)
         return 2
 
+    remote_repos = None
     if args.user is not None:
+        user_login = None if args.user is _AUTH_USER else args.user
         try:
-            repos = list_user_repos(
-                args.user or None,
+            remote_repos = list_user_repos(
+                user_login,
                 args.timeout,
                 include_forks=args.include_forks,
                 include_archived=args.include_archived,
             )
-        except RuntimeError as error:
+        except (RuntimeError, ValueError) as error:
             print(f"Cannot list GitHub repositories: {error}", file=sys.stderr)
             return 2
         try:
-            secure_exit = run_remote_batch(repos, args.report, args.timeout, history)
+            secure_exit = run_remote_batch(remote_repos, args.report, args.timeout, history)
         except OSError as error:
             print(f"Cannot write report: {error}", file=sys.stderr)
             return 2
@@ -213,7 +223,7 @@ def main(argv=None):
 
     if not args.audit:
         return secure_exit
-    audit_exit = _run_follow_up_audit(args)
+    audit_exit = _run_follow_up_audit(args, remote_repos, history)
     if audit_exit == 2:
         return 2
     return int(bool(secure_exit or audit_exit))

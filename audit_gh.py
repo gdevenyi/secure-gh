@@ -11,7 +11,10 @@ from audit.models import RepoTarget
 from audit.remote_scan import GitHubApiScanner
 from audit.runner import run_audit_batch
 from audit.sources import GitHubUserSource, LocalFolderSource
+from github_api import validate_github_login
 from repo_utils import load_report, repositories
+
+_AUTH_USER = object()
 
 
 class _StaticTargetSource:
@@ -26,7 +29,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", nargs="?", type=Path, default=None)
     parser.add_argument(
-        "--user", nargs="?", const="", default=None, metavar="LOGIN",
+        "--user", nargs="?", const=_AUTH_USER, default=None, metavar="LOGIN",
         help="Audit all GitHub repos owned by LOGIN (or the authenticated gh user if omitted)",
     )
     parser.add_argument(
@@ -56,6 +59,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.user is not None and args.directory is not None:
         parser.error("Cannot specify both a directory and --user")
+    if args.user is None and (args.include_forks or args.include_archived):
+        parser.error("--include-forks and --include-archived require --user")
+    if args.user is not None and args.user is not _AUTH_USER:
+        try:
+            args.user = validate_github_login(args.user)
+        except ValueError as error:
+            parser.error(str(error))
     if args.secure_report is not None and args.no_secure_report:
         parser.error("--secure-report cannot be combined with --no-secure-report")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -87,10 +97,27 @@ def load_secure_history(
     return load_report(path) if path is not None else {}
 
 
+def audit_remote_repos(
+    repos: list[dict], secure_history: dict[str, dict], report: Path, timeout: float,
+) -> int:
+    source = GitHubUserSource(None, timeout, secure_history=secure_history)
+    targets = source.targets_from_repos(repos)
+    return run_audit_batch(
+        _StaticTargetSource(targets), GitHubApiScanner(), GitHubAuditClient(), report, timeout,
+    )
+
+
+def audit_local_directory(
+    directory: Path, secure_history: dict[str, dict], report: Path, timeout: float,
+) -> int:
+    source = LocalFolderSource(directory, timeout, secure_history=secure_history)
+    return run_audit_batch(source, LocalGitScanner(), GitHubAuditClient(), report, timeout)
+
+
 def _prepare_remote_source(
     args: argparse.Namespace, secure_history: dict[str, dict],
 ) -> _StaticTargetSource:
-    user_login = args.user or None
+    user_login = None if args.user is _AUTH_USER else args.user
     source = GitHubUserSource(
         user_login,
         args.timeout,
@@ -133,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.user is not None:
         try:
             source = _prepare_remote_source(args, secure_history)
-        except RuntimeError as error:
+        except (RuntimeError, ValueError) as error:
             print(f"Cannot list GitHub repositories: {error}", file=sys.stderr)
             return 2
         scanner = GitHubApiScanner()

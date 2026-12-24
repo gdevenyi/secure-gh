@@ -2,9 +2,18 @@
 
 import json
 from pathlib import Path
+import re
 from urllib.parse import quote
 
 from repo_utils import capture_command
+
+_LOGIN_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
+
+
+def validate_github_login(login: str) -> str:
+    if not isinstance(login, str) or not _LOGIN_RE.match(login) or login in {".", ".."}:
+        raise ValueError(f"Invalid GitHub user login: {login!r}")
+    return login
 
 
 def parse_paginated_json_array(stdout: str) -> list[dict]:
@@ -64,10 +73,7 @@ def run_gh_api_object(endpoint: str, timeout: float, cwd: Path | None = None) ->
 
 
 def _authenticated_login(timeout: float) -> str | None:
-    try:
-        profile = run_gh_api_object("user", timeout)
-    except RuntimeError:
-        return None
+    profile = run_gh_api_object("user", timeout)
     login = profile.get("login")
     return login if isinstance(login, str) and login else None
 
@@ -103,14 +109,15 @@ def list_user_repos(
     include_archived: bool = False,
 ) -> list[dict]:
     """List repositories owned by the authenticated user or a named GitHub user."""
-    if not user:
+    if user is None:
         endpoint = "user/repos?affiliation=owner&per_page=100"
     else:
+        validated = validate_github_login(user)
         auth_login = _authenticated_login(timeout)
-        if auth_login and auth_login.lower() == user.lower():
+        if auth_login and auth_login.lower() == validated.lower():
             endpoint = "user/repos?affiliation=owner&per_page=100"
         else:
-            endpoint = f"users/{quote(user, safe='')}/repos?type=owner&per_page=100"
+            endpoint = f"users/{quote(validated, safe='')}/repos?type=owner&per_page=100"
 
     raw_repos = run_gh_api(endpoint, timeout)
     normalized = [

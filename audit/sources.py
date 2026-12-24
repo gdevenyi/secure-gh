@@ -85,12 +85,17 @@ class GitHubUserSource:
         slug = repo["slug"]
         if repo["skip_reason"] is not None:
             return RepoTarget(owner=owner, name=name, local_path=None, skip_reason=repo["skip_reason"])
-        previous = self.secure_history.get(slug) or self._history_by_lower.get(slug.lower())
+        previous = self.secure_history.get(slug)
+        if previous is None:
+            previous = self._history_by_lower.get(slug.lower())
         if previous is not None:
             reason = _secure_report_skip_reason(previous)
             if reason is not None:
                 return RepoTarget(owner=owner, name=name, local_path=None, skip_reason=reason)
         return RepoTarget(owner=owner, name=name, local_path=None)
+
+    def targets_from_repos(self, repos: list[dict]) -> list[RepoTarget]:
+        return [self._to_target(repo) for repo in repos]
 
     def discover(self) -> list[RepoTarget]:
         repos = list_user_repos(
@@ -99,4 +104,4 @@ class GitHubUserSource:
             include_forks=self.include_forks,
             include_archived=self.include_archived,
         )
-        return [self._to_target(repo) for repo in repos]
+        return self.targets_from_repos(repos)
