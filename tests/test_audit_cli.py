@@ -313,3 +313,10 @@ def test_user_mode_discovery_error_preserves_existing_report(workspace, fake_gh_
     assert res.returncode == 2
     assert "401" in res.stderr
     assert report.read_text() == '[{"keep": true}]\n'
+
+
+def test_audit_cli_rejects_invalid_user_flags(workspace, fake_gh_env):
+    assert run_audit(workspace, fake_gh_env, "--include-forks").returncode == 2
+    assert run_audit(workspace, fake_gh_env, "--include-archived").returncode == 2
+    assert run_audit(workspace, fake_gh_env, "--user", "").returncode == 2
+    assert run_audit(workspace, fake_gh_env, "--user", "..").returncode == 2

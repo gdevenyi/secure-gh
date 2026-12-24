@@ -143,3 +143,56 @@ def test_remote_scan_reports_truncated_tree_as_error(fake_gh):
     assert result["long_config_lines"]["status"] == "error"
     assert "truncated" in result["long_config_lines"]["error"].lower()
     assert result["package_json_node_init"]["status"] == "error"
+
+
+def test_remote_scan_preserves_partial_findings_and_validates_payloads(fake_gh):
+    script, _ = fake_gh
+    bad_cfg = b64("x" * 1005 + "\n")
+    write_fake_gh(
+        script,
+        {
+            "repos/alice/partial/branches?per_page=100": {
+                "stdout": json.dumps([
+                    {"name": "main", "commit": {"sha": "aaaa"}},
+                    {"name": "huge", "commit": {"sha": "bbbb"}},
+                ]),
+            },
+            "repos/alice/partial/git/trees/aaaa?recursive=1": {
+                "stdout": json.dumps({
+                    "truncated": False,
+                    "tree": [{"path": "vite.config.js", "type": "blob", "sha": "1111"}],
+                }),
+            },
+            "repos/alice/partial/git/blobs/1111": {
+                "stdout": json.dumps({"encoding": "base64", "content": bad_cfg}),
+            },
+            "repos/alice/partial/git/trees/bbbb?recursive=1": {
+                "stdout": json.dumps({"truncated": True, "tree": []}),
+            },
+        },
+    )
+    res = GitHubApiScanner().scan(RepoTarget(owner="alice", name="partial"), timeout=10)
+    assert res["long_config_lines"]["status"] == "error"
+    assert len(res["long_config_lines"]["findings"]) == 1
+    assert res["long_config_lines"]["findings"][0]["path"] == "vite.config.js"
+
+    # Non-base64 content and missing tree list must error, not silently pass
+    write_fake_gh(
+        script,
+        {
+            "repos/alice/badblob/branches?per_page=100": {
+                "stdout": json.dumps([{"name": "main", "commit": {"sha": "aaaa"}}]),
+            },
+            "repos/alice/badblob/git/trees/aaaa?recursive=1": {
+                "stdout": json.dumps({
+                    "truncated": False,
+                    "tree": [{"path": "vite.config.js", "type": "blob", "sha": "1111"}],
+                }),
+            },
+            "repos/alice/badblob/git/blobs/1111": {
+                "stdout": json.dumps({"encoding": "base64", "content": "!!!not-base64!!!"}),
+            },
+        },
+    )
+    bad_res = GitHubApiScanner().scan(RepoTarget(owner="alice", name="badblob"), timeout=10)
+    assert bad_res["long_config_lines"]["status"] == "error"

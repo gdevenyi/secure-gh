@@ -95,8 +95,11 @@ def test_capture_command_decodes_utf8_in_c_locale(tmp_path):
 
 def test_load_report_accepts_remote_repo_slugs(tmp_path):
     assert valid_report_row({"repository": "alice/app", "returncode": 0, "status": "ok"}) is True
+    assert valid_report_row({"repository": "alice/app\n", "returncode": 0, "status": "ok"}) is False
+    assert valid_report_row({"repository": "-alice/app", "returncode": 0, "status": "ok"}) is False
     assert valid_report_row({"repository": "relative/path/too/deep", "returncode": 0, "status": "ok"}) is False
     assert valid_report_row({"repository": "just-one-word", "returncode": 0, "status": "ok"}) is False
+    assert parse_github_slug("https://github.com/org/repo?x=1") is None
 
     report = tmp_path / "secure-gh-report.json"
     rows = [

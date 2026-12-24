@@ -86,3 +86,14 @@ def test_list_user_repos_uses_public_endpoint_for_other_user(fake_gh):
     repos = list_user_repos("bob", timeout=10)
     assert len(repos) == 1
     assert repos[0]["slug"] == "bob/pub"
+
+
+def test_list_user_repos_propagates_auth_error_and_rejects_bad_user(fake_gh):
+    write_fake_gh(fake_gh, "import sys; print('HTTP 500', file=sys.stderr); sys.exit(1)")
+    with pytest.raises(RuntimeError, match="500"):
+        list_user_repos("alice", timeout=10)
+
+    with pytest.raises(ValueError):
+        list_user_repos("..", timeout=10)
+    with pytest.raises(ValueError):
+        list_user_repos("   ", timeout=10)

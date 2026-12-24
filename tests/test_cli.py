@@ -433,3 +433,32 @@ def test_user_mode_conflicts_and_api_error_preserves_report(workspace, fake_remo
     assert res.returncode == 2
     assert "401" in res.stderr
     assert "alice/old" in existing.read_text()
+
+    assert run_cli(workspace, fake_remote_gh, "--include-forks").returncode == 2
+    assert run_cli(workspace, fake_remote_gh, "--user", "").returncode == 2
+    assert run_cli(workspace, fake_remote_gh, "--user", "..").returncode == 2
+
+
+def test_user_mode_resume_matches_slug_case_insensitively_and_avoids_duplicate_list(
+    workspace, fake_remote_gh,
+):
+    (workspace / "secure-gh-report.json").write_text(json.dumps([
+        {"repository": "alice/App", "returncode": 0, "status": "ok", "stdout": "old", "stderr": ""},
+    ]))
+    fake_remote_gh["GH_API"] = json.dumps({
+        "user/repos?affiliation=owner&per_page=100": {
+            "stdout": json.dumps([
+                {"name": "app", "owner": {"login": "Alice"}, "archived": False, "fork": False},
+            ]),
+        },
+        "repos/Alice/app/branches?per_page=100": {"stdout": "[]"},
+        "repos/Alice/app/activity?activity_type=force_push": {"stdout": "[]"},
+        "repos/Alice/app/collaborators": {"stdout": "[]"},
+    })
+    res = run_cli(workspace, fake_remote_gh, "--user", "--skip-processed", "--audit")
+    assert res.returncode == 0, res.stderr
+    calls = [json.loads(line) for line in Path(fake_remote_gh["CALL_LOG"]).read_text().splitlines()]
+    assert not any(c[0] == "secure" for c in calls)
+    # user/repos should only be queried ONCE across both secure and --audit!
+    list_calls = [c for c in calls if c[-1] == "user/repos?affiliation=owner&per_page=100"]
+    assert len(list_calls) == 1
