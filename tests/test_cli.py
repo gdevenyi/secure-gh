@@ -199,6 +199,8 @@ def test_timeout_preserves_output_and_continues(workspace, fake_gh):
         "    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)'])\n"
         "    time.sleep(3)\n"
     )
+    # Prime macOS first-exec scanning on the newly written script before the 0.5s timeout check.
+    subprocess.run([str(command)], cwd=workspace, check=True, capture_output=True)
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "--timeout", "0.5"],
         cwd=workspace, env=fake_gh, capture_output=True, text=True, timeout=2.5,
