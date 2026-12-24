@@ -1,3 +1,7 @@
+from pathlib import Path
+import subprocess
+import sys
+
 import pytest
 
 from repo_utils import extract_github_remote, is_github_url, parse_github_slug
@@ -57,3 +61,26 @@ def test_extract_github_remote_falls_back_to_first_fetch_remote():
 def test_extract_github_remote_returns_none_when_absent():
     assert extract_github_remote("") is None
     assert extract_github_remote("origin\thttps://gitlab.com/a/b.git (fetch)\n") is None
+
+
+def test_capture_command_decodes_utf8_in_c_locale(tmp_path):
+    code = (
+        "import pathlib, sys\n"
+        "from repo_utils import capture_command\n"
+        "rc, out, err, timed_out = capture_command(\n"
+        "    pathlib.Path('.'),\n"
+        "    [sys.executable, '-c', 'import sys; sys.stdout.buffer.write(\"caf\\u00e9 \\u4e2d\\u6587\".encode(\"utf-8\"))'],\n"
+        "    10,\n"
+        ")\n"
+        "assert rc == 0 and not timed_out\n"
+        "assert out == 'caf\\u00e9 \\u4e2d\\u6587', repr(out)\n"
+    )
+    env = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr

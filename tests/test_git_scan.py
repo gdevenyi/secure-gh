@@ -114,3 +114,20 @@ def test_scan_caps_line_numbers_and_snippets(tmp_path):
     assert len(cfg["line_numbers"]) == 20
     snippet = result["package_json_node_init"]["findings"][0]["matches"][0]["snippet"]
     assert len(snippet) <= 200
+
+
+def test_scan_ignores_non_newline_separators(tmp_path):
+    repo = tmp_path / "seps"
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    # \x0c (form feed) and \u2028 (Unicode line separator) must not break a single line.
+    line1 = "a" * 750 + "\x0c" + "b" * 750
+    line2 = "c" * 750 + "\u2028" + "d" * 750
+    commit_file(repo, "vite.config.js", f"{line1}\n{line2}\n")
+
+    result = LocalGitScanner().scan(RepoTarget(owner="o", name="r", local_path=repo), timeout=10)
+    findings = result["long_config_lines"]["findings"]
+    assert len(findings) == 1
+    assert findings[0]["long_line_count"] == 2
+    assert findings[0]["line_numbers"] == [1, 2]
+    assert findings[0]["max_line_length"] == 1501

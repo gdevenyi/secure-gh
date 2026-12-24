@@ -208,3 +208,30 @@ def test_runner_supports_remote_only_target(tmp_path):
     rows = json.loads(report.read_text())
     assert rows[0]["repository"] == "org/remote-only"
     assert rows[0]["status"] == "ok"
+
+
+def test_unreadable_directory_preserves_existing_report(tmp_path, fake_gh_env):
+    unreadable = tmp_path / "locked"
+    unreadable.mkdir()
+    report = tmp_path / "existing-report.json"
+    report.write_text('[{"sentinel": true}]\n')
+    unreadable.chmod(0o000)
+    try:
+        res = run_audit(
+            tmp_path, fake_gh_env, str(unreadable), "--no-secure-report", "--report", str(report),
+        )
+    finally:
+        unreadable.chmod(0o755)
+    assert res.returncode == 2
+    assert report.read_text() == '[{"sentinel": true}]\n'
+
+
+def test_refuses_to_overwrite_loaded_secure_report(workspace, fake_gh_env):
+    repo = make_repo(workspace, "app")
+    secure_report = workspace / "secure-gh-report.json"
+    original = json.dumps([{"repository": str(repo.resolve()), "returncode": 0, "status": "ok"}])
+    secure_report.write_text(original)
+    res = run_audit(workspace, fake_gh_env, "--report", str(secure_report))
+    assert res.returncode == 2
+    assert secure_report.read_text() == original
+    assert not Path(fake_gh_env["CALL_LOG"]).exists()
