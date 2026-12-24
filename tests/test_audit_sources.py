@@ -1,9 +1,10 @@
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 from audit.models import RepoTarget
-from audit.sources import LocalFolderSource
+from audit.sources import GitHubUserSource, LocalFolderSource
 
 
 GIT = shutil.which("git")
@@ -84,3 +85,33 @@ def test_local_source_skips_failed_and_skipped_from_secure_report(tmp_path):
     assert "failed" in by_name["c-failed"].skip_reason
     assert by_name["d-new"].slug == "alice/new"
     assert by_name["d-new"].skip_reason is None
+
+
+def test_github_user_source_filters_and_uses_secure_report(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "print(json.dumps([\n"
+        "  {'name': 'ok-repo', 'owner': {'login': 'alice'}, 'archived': False, 'fork': False},\n"
+        "  {'name': 'bad-repo', 'owner': {'login': 'alice'}, 'archived': False, 'fork': False},\n"
+        "  {'name': 'forked', 'owner': {'login': 'alice'}, 'archived': False, 'fork': True},\n"
+        "  {'name': 'old', 'owner': {'login': 'alice'}, 'archived': True, 'fork': False},\n"
+        "]))\n"
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    history = {
+        "alice/ok-repo": {"repository": "alice/ok-repo", "returncode": 0, "status": "ok"},
+        "alice/bad-repo": {"repository": "alice/bad-repo", "returncode": 1, "status": "failed", "stage": "secure"},
+    }
+    targets = GitHubUserSource(None, timeout=10, secure_history=history).discover()
+    by_slug = {t.slug: t for t in targets}
+    assert by_slug["alice/ok-repo"].local_path is None
+    assert by_slug["alice/ok-repo"].skip_reason is None
+    assert "secure-gh report" in by_slug["alice/bad-repo"].skip_reason
+    assert by_slug["alice/forked"].skip_reason == "Fork repository"
+    assert by_slug["alice/old"].skip_reason == "Archived repository"

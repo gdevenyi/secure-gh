@@ -5,7 +5,7 @@ CLI utilities for hardening and auditing collections of local GitHub repositorie
 - **`secure_gh.py`** — Runs `gh secure --yes` across immediate child Git repositories hosted on `github.com`, with timeouts, JSON reporting, and resume support.
 - **`audit_gh.py`** — Runs a read-only compromise and push-access audit across immediate child GitHub repositories without modifying working trees, Git refs, or GitHub settings.
 
-**USE AT YOUR OWN RISK** - I have tested them on my own system but can't guarantee safety elsewhere.  
+**USE AT YOUR OWN RISK** - I have tested them on my own system but can't guarantee safety elsewhere. I would suggest reading the code yourself before using.  
 
 ## Prerequisites
 
