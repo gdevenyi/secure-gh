@@ -1,10 +1,12 @@
-"""Run gh secure --yes in each immediate child Git repository."""
+"""Run gh secure --yes across local child Git repositories or a GitHub user's repositories."""
 
 import argparse
 import math
 from pathlib import Path
 import sys
 
+import audit_gh
+from github_api import list_user_repos
 from repo_utils import (
     load_report,
     remote_skip_reason,
@@ -15,23 +17,56 @@ from repo_utils import (
 )
 
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", nargs="?", type=Path, default=Path.cwd())
-    parser.add_argument("--skip-processed", action="store_true",
-                        help="Reuse successful and skipped results from the report; retry failures")
-    parser.add_argument("--timeout", type=float, default=120,
-                        help="Maximum seconds per command (default: 120)")
+    parser.add_argument("directory", nargs="?", type=Path, default=None)
+    parser.add_argument(
+        "--user", nargs="?", const="", default=None, metavar="LOGIN",
+        help="Secure all GitHub repos owned by LOGIN (or the authenticated gh user if omitted)",
+    )
+    parser.add_argument(
+        "--include-forks", action="store_true",
+        help="Include forked repositories when using --user",
+    )
+    parser.add_argument(
+        "--include-archived", action="store_true",
+        help="Include archived repositories when using --user",
+    )
+    parser.add_argument(
+        "--skip-processed", action="store_true",
+        help="Reuse successful and skipped results from the report; retry failures",
+    )
+    parser.add_argument(
+        "--timeout", type=float, default=120,
+        help="Maximum seconds per command (default: 120)",
+    )
     parser.add_argument(
         "--report", type=Path, default=Path("secure-gh-report.json"),
         help="JSON report path (overwritten unless --skip-processed is used)",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--audit", action="store_true",
+        help="Run the compromise audit after securing repositories",
+    )
+    parser.add_argument(
+        "--audit-report", type=Path, default=None,
+        help="JSON audit report path when using --audit (default: secure-gh-audit-report.json next to --report)",
+    )
+    args = parser.parse_args(argv)
+    if args.user is not None and args.directory is not None:
+        parser.error("Cannot specify both a directory and --user")
+    if args.audit_report is not None and not args.audit:
+        parser.error("--audit-report requires --audit")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be a positive finite number")
-    args.directory = args.directory.resolve()
-    if not args.directory.is_dir():
-        parser.error(f"Not a directory: {args.directory}")
+    if args.user is None:
+        args.directory = (args.directory or Path.cwd()).resolve()
+        if not args.directory.is_dir():
+            parser.error(f"Not a directory: {args.directory}")
+    if args.audit:
+        args.audit_report = args.audit_report or (args.report.parent / "secure-gh-audit-report.json")
+        if args.audit_report.resolve() == args.report.resolve():
+            parser.error("--audit-report cannot be the same path as --report")
     return args
 
 
@@ -47,6 +82,20 @@ def secure_repository(repository, timeout):
         }
     print(f"Running gh secure --yes: {repository}", flush=True)
     return run_command(repository, ["gh", "secure", "--yes"], "secure", timeout)
+
+
+def secure_remote_repository(repo, timeout):
+    slug = repo["slug"]
+    if repo["skip_reason"] is not None:
+        return {
+            "repository": slug, "returncode": None,
+            "stdout": "", "stderr": "",
+            "stage": "filter", "status": "skipped",
+            "reason": repo["skip_reason"],
+        }
+    print(f"Running gh secure --repo {slug} --yes", flush=True)
+    result = run_command(Path.cwd(), ["gh", "secure", "--repo", slug, "--yes"], "secure", timeout)
+    return {**result, "repository": slug}
 
 
 def print_summary(results, report):
@@ -77,23 +126,97 @@ def run_batch(repos, report, timeout, history):
     return print_summary(results, report)
 
 
-def main():
-    args = parse_args()
-    try:
-        repos = repositories(args.directory)
-    except OSError as error:
-        print(f"Cannot scan directory: {error}", file=sys.stderr)
+def run_remote_batch(repos, report, timeout, history):
+    results = []
+    write_report(report, list(history.values()))
+    for repo in repos:
+        slug = repo["slug"]
+        previous = history.get(slug)
+        if previous and result_status(previous) in {"ok", "skipped"}:
+            results.append(previous)
+            print(f"  Already processed: {slug}", flush=True)
+            continue
+        result = secure_remote_repository(repo, timeout)
+        results.append(result)
+        history[slug] = result
+        write_report(report, list(history.values()))
+        reason = f" ({result['reason']})" if "reason" in result else ""
+        print(f"  {result['status'].upper()}: {slug}{reason}", flush=True)
+    return print_summary(results, report)
+
+
+def _run_follow_up_audit(args):
+    audit_argv = []
+    if args.user is not None:
+        audit_argv.append("--user")
+        if args.user:
+            audit_argv.append(args.user)
+        if args.include_forks:
+            audit_argv.append("--include-forks")
+        if args.include_archived:
+            audit_argv.append("--include-archived")
+    else:
+        audit_argv.append(str(args.directory))
+    audit_argv.extend([
+        "--report", str(args.audit_report),
+        "--secure-report", str(args.report),
+        "--timeout", str(args.timeout),
+    ])
+    print("\n--- Running compromise audit ---\n", flush=True)
+    return audit_gh.main(audit_argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    if not args.report.resolve().parent.is_dir():
+        print(f"Cannot write report: parent directory does not exist: {args.report.parent}", file=sys.stderr)
+        return 2
+    if args.audit and not args.audit_report.resolve().parent.is_dir():
+        print(
+            f"Cannot write audit report: parent directory does not exist: {args.audit_report.parent}",
+            file=sys.stderr,
+        )
         return 2
     try:
         history = load_report(args.report) if args.skip_processed else {}
     except (OSError, ValueError) as error:
         print(f"Cannot load report: {error}", file=sys.stderr)
         return 2
-    try:
-        return run_batch(repos, args.report, args.timeout, history)
-    except OSError as error:
-        print(f"Cannot write report: {error}", file=sys.stderr)
+
+    if args.user is not None:
+        try:
+            repos = list_user_repos(
+                args.user or None,
+                args.timeout,
+                include_forks=args.include_forks,
+                include_archived=args.include_archived,
+            )
+        except RuntimeError as error:
+            print(f"Cannot list GitHub repositories: {error}", file=sys.stderr)
+            return 2
+        try:
+            secure_exit = run_remote_batch(repos, args.report, args.timeout, history)
+        except OSError as error:
+            print(f"Cannot write report: {error}", file=sys.stderr)
+            return 2
+    else:
+        try:
+            repos = repositories(args.directory)
+        except OSError as error:
+            print(f"Cannot scan directory: {error}", file=sys.stderr)
+            return 2
+        try:
+            secure_exit = run_batch(repos, args.report, args.timeout, history)
+        except OSError as error:
+            print(f"Cannot write report: {error}", file=sys.stderr)
+            return 2
+
+    if not args.audit:
+        return secure_exit
+    audit_exit = _run_follow_up_audit(args)
+    if audit_exit == 2:
         return 2
+    return int(bool(secure_exit or audit_exit))
 
 
 if __name__ == "__main__":
