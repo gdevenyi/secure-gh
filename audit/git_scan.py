@@ -73,10 +73,19 @@ def _list_tree_blobs(repo: Path, refname: str, timeout: float) -> list[tuple[str
     return blobs
 
 
+def _split_lf_lines(content: str) -> list[str]:
+    if not content:
+        return []
+    lines = content.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return [line.removesuffix("\r") for line in lines]
+
+
 def _analyze_config_blob(content: str) -> dict | None:
     line_numbers = []
     max_length = 0
-    for idx, line in enumerate(content.splitlines(), start=1):
+    for idx, line in enumerate(_split_lf_lines(content), start=1):
         length = len(line)
         if length > LONG_LINE_THRESHOLD:
             line_numbers.append(idx)
@@ -93,7 +102,7 @@ def _analyze_config_blob(content: str) -> dict | None:
 
 def _analyze_package_json_blob(content: str) -> list[dict]:
     matches = []
-    for idx, line in enumerate(content.splitlines(), start=1):
+    for idx, line in enumerate(_split_lf_lines(content), start=1):
         if _NODE_INIT_NEEDLE in line.lower():
             matches.append({"line": idx, "snippet": line.strip()[:MAX_SNIPPET_LENGTH]})
     return matches

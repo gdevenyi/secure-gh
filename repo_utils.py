@@ -33,7 +33,7 @@ def capture_command(
     with subprocess.Popen(
         command, cwd=cwd, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, errors="replace", start_new_session=True,
+        text=True, encoding="utf-8", errors="replace", start_new_session=True,
     ) as process:
         try:
             stdout, stderr = process.communicate(timeout=timeout)

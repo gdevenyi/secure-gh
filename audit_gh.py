@@ -9,7 +9,7 @@ from audit.git_scan import LocalGitScanner
 from audit.github_checks import GitHubAuditClient
 from audit.runner import run_audit_batch
 from audit.sources import LocalFolderSource
-from repo_utils import load_report
+from repo_utils import load_report, repositories
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -42,27 +42,44 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def load_secure_history(
+def _resolve_secure_report_path(
     directory: Path, secure_report: Path | None, no_secure_report: bool,
-) -> dict[str, dict]:
+) -> Path | None:
     if no_secure_report:
-        return {}
+        return None
     if secure_report is not None:
         if not secure_report.exists():
             raise FileNotFoundError(f"Secure report not found: {secure_report}")
-        return load_report(secure_report)
+        return secure_report
     default_report = directory / "secure-gh-report.json"
-    if not default_report.exists():
-        return {}
-    return load_report(default_report)
+    return default_report if default_report.exists() else None
+
+
+def load_secure_history(
+    directory: Path, secure_report: Path | None, no_secure_report: bool,
+) -> dict[str, dict]:
+    path = _resolve_secure_report_path(directory, secure_report, no_secure_report)
+    return load_report(path) if path is not None else {}
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        secure_history = load_secure_history(
+        repositories(args.directory)
+    except OSError as error:
+        print(f"Cannot scan directory: {error}", file=sys.stderr)
+        return 2
+    try:
+        secure_path = _resolve_secure_report_path(
             args.directory, args.secure_report, args.no_secure_report,
         )
+        if secure_path is not None and args.report.resolve() == secure_path.resolve():
+            print(
+                f"Audit --report path cannot overwrite loaded secure-gh report: {secure_path.resolve()}",
+                file=sys.stderr,
+            )
+            return 2
+        secure_history = load_report(secure_path) if secure_path is not None else {}
     except (OSError, ValueError) as error:
         print(f"Cannot load secure-gh report: {error}", file=sys.stderr)
         return 2
@@ -73,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run_audit_batch(source, scanner, github_client, args.report, args.timeout)
     except OSError as error:
-        print(f"Cannot run audit or write report: {error}", file=sys.stderr)
+        print(f"Cannot write report: {error}", file=sys.stderr)
         return 2
 
 
