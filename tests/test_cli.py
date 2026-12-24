@@ -1,3 +1,4 @@
+import base64
 import json
 from pathlib import Path
 import shutil
@@ -294,3 +295,141 @@ def test_resume_preserves_history_before_running_new_commands(workspace, fake_gh
     assert result.returncode == 0, result.stderr
     report = {row["repository"]: row for row in read_report(workspace)}
     assert json.loads(report[str(new_repo)]["stdout"]) == old_report
+
+
+@pytest.fixture
+def fake_remote_gh(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").symlink_to(GIT)
+    gh = bin_dir / "gh"
+    gh.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "with open(os.environ['CALL_LOG'], 'a') as log:\n"
+        "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1:2] == ['api']:\n"
+        "    responses = json.loads(os.environ['GH_API'])\n"
+        "    entry = responses.get(sys.argv[-1], {'code': 0, 'stdout': '[]', 'stderr': ''})\n"
+        "    if entry.get('stdout'):\n"
+        "        print(entry['stdout'])\n"
+        "    if entry.get('stderr'):\n"
+        "        print(entry['stderr'], file=sys.stderr)\n"
+        "    sys.exit(entry.get('code', 0))\n"
+        "if sys.argv[1:2] == ['secure'] and '--repo' in sys.argv:\n"
+        "    repo = sys.argv[sys.argv.index('--repo') + 1]\n"
+        "    print(f'secured {repo}')\n"
+        "    if repo.endswith('/fails'):\n"
+        "        print('denied', file=sys.stderr)\n"
+        "        sys.exit(1)\n"
+        "    sys.exit(0)\n"
+        "sys.exit(1)\n"
+    )
+    gh.chmod(0o755)
+    return {
+        "PATH": str(bin_dir),
+        "CALL_LOG": str(tmp_path / "calls.log"),
+        "GH_API": json.dumps({}),
+    }
+
+
+def test_user_mode_secures_remote_repos(workspace, fake_remote_gh):
+    fake_remote_gh["GH_API"] = json.dumps({
+        "user/repos?affiliation=owner&per_page=100": {
+            "stdout": json.dumps([
+                {"name": "fails", "owner": {"login": "alice"}, "archived": False, "fork": False},
+                {"name": "good", "owner": {"login": "alice"}, "archived": False, "fork": False},
+                {"name": "forked", "owner": {"login": "alice"}, "archived": False, "fork": True},
+                {"name": "old", "owner": {"login": "alice"}, "archived": True, "fork": False},
+            ]),
+        },
+    })
+    res = run_cli(workspace, fake_remote_gh, "--user")
+    assert res.returncode == 1
+    calls = [json.loads(line) for line in Path(fake_remote_gh["CALL_LOG"]).read_text().splitlines()]
+    secure_calls = [c for c in calls if c[0] == "secure"]
+    assert secure_calls == [
+        ["secure", "--repo", "alice/fails", "--yes"],
+        ["secure", "--repo", "alice/good", "--yes"],
+    ]
+    report = {row["repository"]: row for row in read_report(workspace)}
+    assert report["alice/fails"]["status"] == "failed"
+    assert report["alice/good"]["status"] == "ok"
+    assert report["alice/forked"]["status"] == "skipped"
+    assert report["alice/forked"]["reason"] == "Fork repository"
+    assert report["alice/old"]["status"] == "skipped"
+    assert report["alice/old"]["reason"] == "Archived repository"
+
+
+def test_user_mode_resume_skips_completed_slugs(workspace, fake_remote_gh):
+    (workspace / "secure-gh-report.json").write_text(json.dumps([
+        {"repository": "alice/done", "returncode": 0, "status": "ok", "stdout": "old", "stderr": ""},
+    ]))
+    fake_remote_gh["GH_API"] = json.dumps({
+        "user/repos?affiliation=owner&per_page=100": {
+            "stdout": json.dumps([
+                {"name": "done", "owner": {"login": "alice"}, "archived": False, "fork": False},
+                {"name": "fresh", "owner": {"login": "alice"}, "archived": False, "fork": False},
+            ]),
+        },
+    })
+    res = run_cli(workspace, fake_remote_gh, "--user", "--skip-processed")
+    assert res.returncode == 0, res.stderr
+    calls = [json.loads(line) for line in Path(fake_remote_gh["CALL_LOG"]).read_text().splitlines()]
+    secure_calls = [c for c in calls if c[0] == "secure"]
+    assert secure_calls == [["secure", "--repo", "alice/fresh", "--yes"]]
+    report = {row["repository"]: row for row in read_report(workspace)}
+    assert report["alice/done"]["stdout"] == "old"
+    assert report["alice/fresh"]["status"] == "ok"
+
+
+def test_user_mode_with_audit_runs_both(workspace, fake_remote_gh):
+    bad_cfg = base64.b64encode(("x" * 1005 + "\n").encode("utf-8")).decode("ascii")
+    fake_remote_gh["GH_API"] = json.dumps({
+        "user/repos?affiliation=owner&per_page=100": {
+            "stdout": json.dumps([
+                {"name": "app", "owner": {"login": "alice"}, "archived": False, "fork": False},
+            ]),
+        },
+        "repos/alice/app/branches?per_page=100": {
+            "stdout": json.dumps([{"name": "main", "commit": {"sha": "c1"}}]),
+        },
+        "repos/alice/app/git/trees/c1?recursive=1": {
+            "stdout": json.dumps({
+                "truncated": False,
+                "tree": [{"path": "vite.config.js", "type": "blob", "sha": "b1"}],
+            }),
+        },
+        "repos/alice/app/git/blobs/b1": {
+            "stdout": json.dumps({"encoding": "base64", "content": bad_cfg}),
+        },
+        "repos/alice/app/activity?activity_type=force_push": {"stdout": "[]"},
+        "repos/alice/app/collaborators": {
+            "stdout": json.dumps([{"login": "bob", "role_name": "write", "permissions": {"push": True}}]),
+        },
+    })
+    res = run_cli(workspace, fake_remote_gh, "--user", "--audit")
+    assert res.returncode == 1
+    secure_report = read_report(workspace)
+    assert secure_report[0]["repository"] == "alice/app"
+    assert secure_report[0]["status"] == "ok"
+    audit_report = json.loads((workspace / "secure-gh-audit-report.json").read_text())
+    assert audit_report[0]["repository"] == "alice/app"
+    assert audit_report[0]["status"] == "flagged"
+    assert "vite.config.js" in res.stdout
+    assert "bob" in res.stdout
+
+
+def test_user_mode_conflicts_and_api_error_preserves_report(workspace, fake_remote_gh):
+    conflict = run_cli(workspace, fake_remote_gh, str(workspace), "--user", "alice")
+    assert conflict.returncode == 2
+
+    existing = workspace / "secure-gh-report.json"
+    existing.write_text('[{"repository": "alice/old", "returncode": 0, "status": "ok"}]\n')
+    fake_remote_gh["GH_API"] = json.dumps({
+        "user/repos?affiliation=owner&per_page=100": {"code": 1, "stderr": "HTTP 401 Unauthorized"},
+    })
+    res = run_cli(workspace, fake_remote_gh, "--user")
+    assert res.returncode == 2
+    assert "401" in res.stderr
+    assert "alice/old" in existing.read_text()
