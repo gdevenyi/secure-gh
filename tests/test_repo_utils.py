@@ -1,0 +1,59 @@
+import pytest
+
+from repo_utils import extract_github_remote, is_github_url, parse_github_slug
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://github.com/owner/repo.git", ("owner", "repo")),
+    ("https://github.com/owner/repo", ("owner", "repo")),
+    ("https://github.com/owner/repo/", ("owner", "repo")),
+    ("https://GitHub.com/Owner/my-git.git", ("Owner", "my-git")),
+    ("http://github.com/owner/toolkit.git", ("owner", "toolkit")),
+    ("ssh://git@github.com/owner/repo.git", ("owner", "repo")),
+    ("git://github.com/owner/repo.git", ("owner", "repo")),
+    ("git@github.com:owner/repo.git", ("owner", "repo")),
+    ("git@GitHub.com:owner/widget", ("owner", "widget")),
+    ("github.com:owner/repo.git", ("owner", "repo")),
+])
+def test_parse_github_slug_valid(url, expected):
+    assert parse_github_slug(url) == expected
+    assert is_github_url(url) is True
+
+
+@pytest.mark.parametrize("url", [
+    "git@bitbucket.org:team/repo.git",
+    "https://gitlab.com/team/repo.git",
+    "https://github.com.example.org/team/repo.git",
+    "/tmp/github.com/repo.git",
+    "https://github.com/only-owner",
+    "https://github.com/owner/repo/extra",
+    "git@github.com:only-owner",
+    "ftp://github.com/owner/repo.git",
+])
+def test_parse_github_slug_invalid(url):
+    assert parse_github_slug(url) is None
+    assert is_github_url(url) is False
+
+
+def test_extract_github_remote_prefers_origin():
+    output = (
+        "upstream\thttps://github.com/org/upstream.git (fetch)\n"
+        "upstream\thttps://github.com/org/upstream.git (push)\n"
+        "origin\tgit@github.com:me/fork.git (fetch)\n"
+        "origin\tgit@github.com:me/fork.git (push)\n"
+    )
+    assert extract_github_remote(output) == ("origin", "me", "fork")
+
+
+def test_extract_github_remote_falls_back_to_first_fetch_remote():
+    output = (
+        "bitbucket\tgit@bitbucket.org:me/repo.git (fetch)\n"
+        "gh\thttps://github.com/me/repo.git (push)\n"
+        "upstream\thttps://github.com/org/repo.git (fetch)\n"
+    )
+    assert extract_github_remote(output) == ("upstream", "org", "repo")
+
+
+def test_extract_github_remote_returns_none_when_absent():
+    assert extract_github_remote("") is None
+    assert extract_github_remote("origin\thttps://gitlab.com/a/b.git (fetch)\n") is None
