@@ -2,3 +2,6 @@
 __pycache__/
 .pytest_cache/
 secure-gh-report.json
+scripts
+docs
+
